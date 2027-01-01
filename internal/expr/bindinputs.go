@@ -74,6 +74,31 @@ func (te *typedInputExpr) addToQuery(qb *queryBuilder, typeToValue typeinfo.Type
 	return nil
 }
 
+// typedSliceMembershipExpr stores information about a slice that is the whole
+// list of an IN or NOT IN predicate. See sliceMembershipExpr for the SQL fields.
+type typedSliceMembershipExpr struct {
+	input                    typeinfo.Input
+	prefix, suffix, emptySQL string
+}
+
+// addToQuery adds the predicate to the query builder.
+func (te *typedSliceMembershipExpr) addToQuery(qb *queryBuilder, typeToValue typeinfo.TypeToValue) error {
+	params, err := te.input.LocateParams(typeToValue)
+	if err != nil {
+		return err
+	}
+	qb.markArgUsed(params.ArgTypeUsed)
+
+	if len(params.Vals) == 0 {
+		qb.sqlBuilder.write(te.emptySQL)
+		return nil
+	}
+	qb.sqlBuilder.write(te.prefix)
+	qb.addInputs(params.Vals)
+	qb.sqlBuilder.write(te.suffix)
+	return nil
+}
+
 // typedColumn represents a column and input locator in an insert statement.
 type typedColumn interface {
 	// bindInputs binds a concrete value to a typedColumn to generate a

@@ -423,7 +423,7 @@ AND z = @sqlair_0 -- The line with $Person.id on it
 }, {
 	summary:        "single slice",
 	query:          "SELECT name FROM person WHERE id IN ($S[:])",
-	expectedParsed: "[Bypass[SELECT name FROM person WHERE id IN (] Input[S[:]] Bypass[)]]",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN (Input[S[:]])]]",
 	typeSamples:    []any{sqlair.S{}},
 	inputArgs:      []any{sqlair.S{1, 2, 3}},
 	expectedParams: []any{1, 2, 3},
@@ -447,7 +447,7 @@ AND z = @sqlair_0 -- The line with $Person.id on it
 }, {
 	summary:        "slice of mixed types",
 	query:          "SELECT name FROM person WHERE id IN ($S[:])",
-	expectedParsed: "[Bypass[SELECT name FROM person WHERE id IN (] Input[S[:]] Bypass[)]]",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN (Input[S[:]])]]",
 	typeSamples:    []any{sqlair.S{}},
 	inputArgs:      []any{sqlair.S{1, "two", 3.0}},
 	expectedParams: []any{1, "two", 3.0},
@@ -457,23 +457,57 @@ AND z = @sqlair_0 -- The line with $Person.id on it
 	// not want to limit the use of slices to only the cases we have foreseen.
 	summary:        "empty slice",
 	query:          "SELECT name FROM person WHERE id IN ($S[:])",
-	expectedParsed: "[Bypass[SELECT name FROM person WHERE id IN (] Input[S[:]] Bypass[)]]",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN (Input[S[:]])]]",
 	typeSamples:    []any{sqlair.S{}},
 	inputArgs:      []any{sqlair.S{}},
 	expectedParams: []any{},
-	// This is valid in SQLite (though not in MySQL).
-	expectedSQL: "SELECT name FROM person WHERE id IN ()",
+	expectedSQL:    "SELECT name FROM person WHERE (1 = 0)",
 }, {
 	// The nil slice is used interchangeably with the empty slice so this is
 	// allowed as well.
 	summary:        "nil slice",
 	query:          "SELECT name FROM person WHERE id IN ($S[:])",
-	expectedParsed: "[Bypass[SELECT name FROM person WHERE id IN (] Input[S[:]] Bypass[)]]",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN (Input[S[:]])]]",
 	typeSamples:    []any{sqlair.S{}},
 	inputArgs:      []any{(sqlair.S)(nil)},
 	expectedParams: []any{},
-	// This is valid in SQLite (though not in MySQL).
-	expectedSQL: "SELECT name FROM person WHERE id IN ()",
+	expectedSQL:    "SELECT name FROM person WHERE (1 = 0)",
+}, {
+	summary:        "empty slices in composite predicate",
+	query:          `DELETE FROM person WHERE name = $M.name AND (p.id NOT IN ($S[:]) OR NOT "id" in ( $S[:] ))`,
+	expectedParsed: `[Bypass[DELETE FROM person WHERE name = ] Input[M.name] Bypass[ AND (] Membership[p.id NOT IN (Input[S[:]])] Bypass[ OR NOT ] Membership["id" in ( Input[S[:]] )] Bypass[)]]`,
+	typeSamples:    []any{sqlair.M{}, sqlair.S{}},
+	inputArgs:      []any{sqlair.M{"name": "Fred"}, sqlair.S{}},
+	expectedParams: []any{"Fred"},
+	expectedSQL:    "DELETE FROM person WHERE name = @sqlair_0 AND ((1 = 1) OR NOT (1 = 0))",
+}, {
+	// The predicates are not replaced, because it is not known where their left
+	// operands start.
+	summary:        "empty slices with left operands that are not plain columns",
+	query:          "SELECT name FROM person WHERE false = lower(name) IN ($S[:]) OR a || name NOT IN ($S[:])",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE false = lower(name) IN (] Input[S[:]] Bypass[) OR a || name NOT IN (] Input[S[:]] Bypass[)]]",
+	typeSamples:    []any{sqlair.S{}},
+	inputArgs:      []any{sqlair.S{}},
+	expectedParams: []any{},
+	expectedSQL:    "SELECT name FROM person WHERE false = lower(name) IN () OR a || name NOT IN ()",
+}, {
+	// Only the predicate in parentheses is replaced, because an AND that
+	// follows BETWEEN could belong to it.
+	summary:        "empty slices after BETWEEN",
+	query:          "SELECT name FROM person WHERE id IN ($S[:]) OR age BETWEEN 1 AND 3 AND id IN ($S[:]) AND (id IN ($S[:]))",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN (Input[S[:]])] Bypass[ OR age BETWEEN 1 AND 3 AND id IN (] Input[S[:]] Bypass[) AND (] Membership[id IN (Input[S[:]])] Bypass[)]]",
+	typeSamples:    []any{sqlair.S{}},
+	inputArgs:      []any{sqlair.S{}},
+	expectedParams: []any{},
+	expectedSQL:    "SELECT name FROM person WHERE (1 = 0) OR age BETWEEN 1 AND 3 AND id IN () AND ((1 = 0))",
+}, {
+	summary:        "blanks and comments around slice",
+	query:          "SELECT name FROM person WHERE id IN ( -- IDs\n\t$S[:] /* all */\n)",
+	expectedParsed: "[Bypass[SELECT name FROM person WHERE ] Membership[id IN ( -- IDs\n\tInput[S[:]] /* all */\n)]]",
+	typeSamples:    []any{sqlair.S{}},
+	inputArgs:      []any{sqlair.S{1, 2}},
+	expectedParams: []any{1, 2},
+	expectedSQL:    "SELECT name FROM person WHERE id IN ( -- IDs\n\t@sqlair_0, @sqlair_1 /* all */\n)",
 }, {
 	summary:        "insert asterisk",
 	query:          "INSERT INTO person (*) VALUES ($Address.street, $Person.*, $M.team)",

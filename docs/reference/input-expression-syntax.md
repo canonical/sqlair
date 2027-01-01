@@ -53,6 +53,32 @@ For example, the slice can be used with an `IN` clause:
 ...
 WHERE name IN ($Names[:])
 ```
+
+The slice can be empty or nil if it is the only item in the list and the left
+operand is a plain column, as above. `IN` is then false for every row, and
+`NOT IN` is true for every row, including rows where the column is `NULL`. For
+example, this deletes every row if `Names` is empty:
+```
+DELETE FROM person WHERE name NOT IN ($Names[:])
+```
+
+Not all databases accept an empty list, so SQLair replaces the whole predicate
+with `(1 = 0)` for `IN` or `(1 = 1)` for `NOT IN`. The database then does not
+check that the column exists.
+
+Elsewhere, an empty slice expands to nothing. This includes predicates where
+SQLair cannot tell that the column is the whole left operand, such as
+`lower(name) IN ($Names[:])`. These generate `IN ()`, which SQLite accepts but
+PostgreSQL rejects. In a list with other items, such as
+`IN ($Names[:], $Person.name)`, an empty slice generates invalid SQL.
+
+SQLair also does not replace a predicate on a column that follows `AND` if
+`BETWEEN` appears anywhere earlier in the query. To have it replaced, put the
+predicate in parentheses:
+```
+WHERE age BETWEEN 18 AND 65 AND (name IN ($Names[:]))
+```
+
 (insert-statements)=
 ## Insert syntax
 

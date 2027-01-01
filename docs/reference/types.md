@@ -79,7 +79,8 @@ type `map[string]any`.
 
 Named slices can only be used as inputs and will expand into a comma separated
 list of input placeholders for each value in the slice. The slice must be named
-and can be of any type.
+and can be of any type. See [input expression syntax](input-expression-syntax.md)
+for how empty slices are handled.
 
 For example:
 ```go
