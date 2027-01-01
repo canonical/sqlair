@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 	. "gopkg.in/check.v1"
@@ -1279,6 +1280,75 @@ func (s *PackageSuite) TestIterMethodOrder(c *C) {
 	c.Assert(err, ErrorMatches, `cannot get result: sql: Scan error on column index 0, name "_sqlair_0": converting driver.Value type string \("Fred"\) to a int: invalid syntax`)
 	err = iter.Close()
 	c.Assert(err, IsNil)
+}
+
+// TestEmptySliceMembership checks that replacing a membership predicate over an
+// empty slice does not change which rows match. SQLite accepts an empty list,
+// so it provides the expected result.
+func (s *PackageSuite) TestEmptySliceMembership(c *C) {
+	predicates := []string{
+		"x IN ($S[:])",
+		"x NOT IN ($S[:])",
+		"NOT x IN ($S[:])",
+		"NOT x NOT IN ($S[:])",
+		`t."x" in ($S[:]) OR y = 1`,
+		"y = 1 AND t.x not in ($S[:])",
+		"(x IN ($S[:])) = y",
+		"x IN ($S[:]) = y",
+		"x NOT IN ($S[:]) = y",
+		"CASE WHEN x IN ($S[:]) THEN y ELSE x END",
+		"x NOT IN ($S[:])AND y = 1",
+		// The left operand is more than the column next to the predicate.
+		"(x, y) NOT IN ($S[:])",
+		"abs(x) IN ($S[:])",
+		"y + x NOT IN ($S[:])",
+		"y = x IN ($S[:])",
+		"y = x NOT IN ($S[:])",
+		"y IS NOT x IN ($S[:])",
+		"y BETWEEN 0 AND x IN ($S[:])",
+		"y BETWEEN $M.zero AND x IN ($S[:])",
+		"y + -- this OR\nx IN ($S[:])",
+		"y + /* this ( */ x IN ($S[:])",
+	}
+
+	db := sqlair.NewDB(s.db)
+	for _, predicate := range predicates {
+		comment := Commentf("predicate: %s", predicate)
+		query := `
+WITH v(a) AS (VALUES (NULL), (0), (1)),
+     -- SQLite reads TRUE and FALSE as these columns.
+     t(n, x, y, "true", "false") AS (SELECT row_number() OVER (), v.a, w.a, 0, 1 FROM v, v AS w)
+SELECT %s FROM t WHERE ` + predicate + "\nORDER BY n"
+
+		var expected []int
+		literal := strings.NewReplacer("$S[:]", "", "$M.zero", "0").Replace(query)
+		rows, err := s.db.Query(fmt.Sprintf(literal, "n"))
+		c.Assert(err, IsNil, comment)
+		for rows.Next() {
+			var n int
+			c.Assert(rows.Scan(&n), IsNil)
+			expected = append(expected, n)
+		}
+		c.Assert(rows.Err(), IsNil, comment)
+		c.Assert(rows.Close(), IsNil)
+
+		samples, args := []any{Person{}, sqlair.S{}}, []any{sqlair.S{}}
+		if strings.Contains(predicate, "$M") {
+			samples, args = append(samples, sqlair.M{}), append(args, sqlair.M{"zero": 0})
+		}
+		stmt, err := sqlair.Prepare(fmt.Sprintf(query, "n AS &Person.id"), samples...)
+		c.Assert(err, IsNil, comment)
+		var people []Person
+		err = db.Query(nil, stmt, args...).GetAll(&people)
+		if !errors.Is(err, sqlair.ErrNoRows) {
+			c.Assert(err, IsNil, comment)
+		}
+		var obtained []int
+		for _, p := range people {
+			obtained = append(obtained, p.ID)
+		}
+		c.Check(obtained, DeepEquals, expected, comment)
+	}
 }
 
 func (s *PackageSuite) TestOmitOnEmpty(c *C) {

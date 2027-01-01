@@ -36,6 +36,8 @@ type Parser struct {
 	// lineStart is the position of the first char of the current line in the
 	// input.
 	lineStart int
+	// tokens are the tokens found so far by tokensBefore.
+	tokens []sqlToken
 }
 
 // Parse takes an SQLair query string and returns a ParsedExpr.
@@ -137,6 +139,7 @@ func (p *Parser) init(input string) {
 	p.exprs = []expression{}
 	p.lineNum = 1
 	p.lineStart = 0
+	p.tokens = nil
 	p.advanceChar()
 }
 
@@ -848,11 +851,153 @@ func (p *Parser) parseSliceInputExpr() (expression, bool, error) {
 		cp.restore()
 		return nil, false, err
 	} else if ok {
-		return &sliceInputExpr{sliceTypeName: st, raw: p.input[cp.pos:p.pos]}, true, nil
+		slice := &sliceInputExpr{sliceTypeName: st, raw: p.input[cp.pos:p.pos]}
+		if membership, ok := p.parseSliceMembership(slice, cp.pos); ok {
+			return membership, true, nil
+		}
+		return slice, true, nil
 	}
 
 	cp.restore()
 	return nil, false, nil
+}
+
+// parseSliceMembership checks whether the slice that has just been parsed is
+// the only item in the list of an IN or NOT IN predicate on a plain column. If
+// so, it advances the parser past the closing parenthesis and moves the start
+// of the current expression back to the column, so that the expression covers
+// the predicate. sliceStart is the position of the "$" of the slice.
+func (p *Parser) parseSliceMembership(slice *sliceInputExpr, sliceStart int) (*sliceMembershipExpr, bool) {
+	tokens := p.tokensBefore(sliceStart)
+	i := len(tokens) - 2
+	if i < 0 || tokens[i+1].text != "(" || !tokens[i].is("IN") {
+		return nil, false
+	}
+	negated := i > 0 && tokens[i-1].is("NOT")
+	if negated {
+		i--
+	}
+	start, ok := columnOperand(tokens[:i])
+	// Text before prevExprEnd already belongs to another expression.
+	if !ok || start < p.prevExprEnd {
+		return nil, false
+	}
+
+	cp := p.save()
+	sliceEnd := p.pos
+	p.skipBlanks()
+	if !p.skipChar(')') {
+		cp.restore()
+		return nil, false
+	}
+
+	p.currentExprStart = start
+	// These are constant comparisons, and not FALSE and TRUE, because those are
+	// not reserved words in SQLite. If a table in the query has a column named
+	// "true" or "false", SQLite reads the bare word as that column, so the
+	// predicate would match the wrong rows. PostgreSQL folds the comparisons to
+	// constants, and in SQLite they cost about the same as an empty list.
+	//
+	// The parentheses keep the comparison separate from the SQL around it. They
+	// stop operators from binding to only part of it, and stop a keyword that
+	// directly follows the predicate, as in "x IN ($S[:])AND y", from joining
+	// onto it.
+	emptySQL := "(1 = 0)" // Always false: nothing is in an empty list.
+	if negated {
+		emptySQL = "(1 = 1)" // Always true: everything is not in an empty list.
+	}
+	return &sliceMembershipExpr{
+		slice:    slice,
+		prefix:   p.input[start:sliceStart],
+		suffix:   p.input[sliceEnd:p.pos],
+		emptySQL: emptySQL,
+	}, true
+}
+
+// columnOperand checks whether the tokens end with a column name that is the
+// whole left operand of the predicate that follows them, and returns the
+// position of the column. It only recognizes contexts where no operator can
+// bind the column more tightly than the predicate does.
+func columnOperand(tokens []sqlToken) (pos int, ok bool) {
+	i := len(tokens) - 1
+	if i < 0 || !tokens[i].isName() {
+		return 0, false
+	}
+	for i >= 2 && tokens[i-1].text == "." && tokens[i-2].isName() {
+		i -= 2
+	}
+	pos = tokens[i].pos
+
+	i--
+	// "NOT x IN (...)" negates the predicate, but "a IS NOT x IN (...)" does
+	// not, so the token before NOT must also be checked.
+	if i >= 0 && tokens[i].is("NOT") {
+		i--
+	}
+	if i < 0 {
+		return 0, false
+	}
+	switch strings.ToUpper(tokens[i].text) {
+	case "(", "WHERE", "OR", "ON", "HAVING", "WHEN":
+		return pos, true
+	case "AND":
+		// This could be the AND of "y BETWEEN 1 AND x".
+		return pos, !tokens[i].afterBetween
+	}
+	return 0, false
+}
+
+// sqlToken is a word, a quoted string or a single character of the input.
+type sqlToken struct {
+	text string
+	pos  int
+	// afterBetween is true if BETWEEN appears anywhere before the token.
+	afterBetween bool
+}
+
+// is reports whether the token is the given keyword, ignoring case.
+func (t sqlToken) is(keyword string) bool {
+	return strings.EqualFold(t.text, keyword)
+}
+
+// isName reports whether the token can be a column, table or schema name.
+func (t sqlToken) isName() bool {
+	c, _ := utf8.DecodeRuneInString(t.text)
+	return c == '"' || isInitialNameChar(c)
+}
+
+// tokensBefore splits the input before end into tokens, leaving out blanks and
+// comments. It continues from the tokens found by earlier calls, so that a
+// query with many slices is only scanned once. end must not be less than in
+// earlier calls.
+func (p *Parser) tokensBefore(end int) []sqlToken {
+	scanner := &Parser{input: p.input[:end]}
+	afterBetween := false
+	if n := len(p.tokens); n > 0 {
+		last := p.tokens[n-1]
+		scanner.nextPos = last.pos + len(last.text)
+		afterBetween = last.afterBetween || last.is("BETWEEN")
+	}
+	scanner.advanceChar()
+	for {
+		scanner.skipBlanks()
+		start := scanner.pos
+		if start >= end {
+			return p.tokens
+		}
+		if ok, err := scanner.skipStringLiteral(); err != nil {
+			return nil
+		} else if !ok {
+			isName := isNameChar(scanner.char)
+			scanner.advanceChar()
+			for isName && scanner.pos < end && isNameChar(scanner.char) {
+				scanner.advanceChar()
+			}
+		}
+		token := sqlToken{text: scanner.input[start:scanner.pos], pos: start, afterBetween: afterBetween}
+		p.tokens = append(p.tokens, token)
+		afterBetween = afterBetween || token.is("BETWEEN")
+	}
 }
 
 // parseMemberInputExpr parses an input expression of the form "$Type.member".

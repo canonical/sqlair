@@ -321,6 +321,33 @@ func (e *sliceInputExpr) bindTypes(teb *typedExprBuilder) error {
 	return nil
 }
 
+// sliceMembershipExpr is an IN or NOT IN predicate on a plain column, whose
+// list contains only a slice, e.g. "id IN ($S[:])". Not all databases accept an
+// empty list, so the predicate is replaced when the slice is empty.
+type sliceMembershipExpr struct {
+	slice *sliceInputExpr
+	// prefix and suffix are the SQL of the predicate on each side of the slice.
+	prefix, suffix string
+	// emptySQL replaces the prefix, slice and suffix when the slice is empty.
+	emptySQL string
+}
+
+// String returns a text representation for debugging and testing purposes.
+func (e *sliceMembershipExpr) String() string {
+	return fmt.Sprintf("Membership[%s%s%s]", e.prefix, e.slice, e.suffix)
+}
+
+// bindTypes generates a typed membership expression containing type information
+// about the slice. This is then added to the typedExprBuilder.
+func (e *sliceMembershipExpr) bindTypes(teb *typedExprBuilder) error {
+	input, err := teb.InputSlice(e.slice.sliceTypeName)
+	if err != nil {
+		return fmt.Errorf("input expression: %s: %s", err, e.slice.raw)
+	}
+	teb.AddTypedSliceMembershipExpr(input, e)
+	return nil
+}
+
 // outputExpr represents columns to be read from the database and Go values to
 // scan them into.
 type outputExpr struct {

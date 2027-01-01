@@ -155,6 +155,17 @@ func (teb *typedExprBuilder) AddTypedInputExpr(input typeinfo.Input) {
 	teb.typedExprs = append(teb.typedExprs, &typedInputExpr{input})
 }
 
+// AddTypedSliceMembershipExpr wraps and adds an IN or NOT IN predicate over a
+// slice to the typed expressions.
+func (teb *typedExprBuilder) AddTypedSliceMembershipExpr(input typeinfo.Input, e *sliceMembershipExpr) {
+	teb.typedExprs = append(teb.typedExprs, &typedSliceMembershipExpr{
+		input:    input,
+		prefix:   e.prefix,
+		suffix:   e.suffix,
+		emptySQL: e.emptySQL,
+	})
+}
+
 // AddTypedOutputExpr wraps and adds output columns to the typed expressions.
 func (teb *typedExprBuilder) AddTypedOutputExpr(outputColumns []outputColumn) {
 	teb.typedExprs = append(teb.typedExprs, &typedOutputExpr{outputColumns: outputColumns})
