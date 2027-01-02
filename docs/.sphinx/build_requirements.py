@@ -106,8 +106,10 @@ if __name__ == "__main__":
         requirements.append("sphinxext-opengraph")
 
     if IsMyStParserUsed():
-        requirements.append("myst-parser")
-        requirements.append("linkify-it-py")
+        # The linkify extra installs a version of linkify-it-py that
+        # myst-parser supports. Listing linkify-it-py on its own would
+        # ignore that constraint and install the latest release.
+        requirements.append("myst-parser[linkify]")
 
     # removes duplicate entries
     requirements = list(dict.fromkeys(requirements))
